@@ -1,0 +1,5 @@
+بيانات أسماء التقسيمات الإدارية المصرية (شياخات) وإحداثياتها التقريبية:
+Open Admin Data — https://openadmindata.org/eg/shiyakhas/
+API: https://api.openadmindata.org/api/v1/eg/shiyakha.json
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+تم تنزيل البيانات في 30 نوفمبر 2026. الإحداثيات تمثل مركز المنطقة تقريبياً، وليست عنواناً دقيقاً.
