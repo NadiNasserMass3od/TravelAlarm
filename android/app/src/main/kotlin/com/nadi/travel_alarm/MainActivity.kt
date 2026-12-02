@@ -12,6 +12,7 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import io.flutter.embedding.android.FlutterActivity
@@ -129,9 +130,34 @@ class MainActivity : FlutterActivity() {
                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.openstreetmap.org/copyright")))
                         result.success(null)
                     }
+                    "requestIgnoreBatteryOptimizations" ->
+                        requestIgnoreBatteryOptimizations(result)
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun requestIgnoreBatteryOptimizations(result: MethodChannel.Result) {
+        try {
+            val powerManager = getSystemService(PowerManager::class.java)
+            if (powerManager != null &&
+                powerManager.isIgnoringBatteryOptimizations(packageName)
+            ) {
+                result.success(true)
+                return
+            }
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+            intent.data = Uri.parse("package:$packageName")
+            startActivity(intent)
+            result.success(false)
+        } catch (error: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                result.success(false)
+            } catch (inner: Exception) {
+                result.error("battery_settings_failed", inner.message, null)
+            }
+        }
     }
 
     private fun requestBackgroundLocationPermission(result: MethodChannel.Result) {
