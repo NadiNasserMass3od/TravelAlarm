@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 
 import '../models/place.dart';
@@ -21,47 +22,74 @@ class PlacesOverlay {
     'features': <dynamic>[],
   };
 
-  bool _installed = false;
+  bool _sourceAdded = false;
+  bool _dotsAdded = false;
+  bool _labelsAdded = false;
 
+  /// True once the places source exists on the map, so refreshes are worth it.
+  bool get installed => _sourceAdded;
+
+  /// Adds the source and the two layers. Safe to call again: anything that is
+  /// already on the map is skipped, and anything that failed is retried.
   Future<void> install() async {
-    if (_installed) return;
-    await _controller.addSource(
-      sourceId,
-      const GeojsonSourceProperties(data: _emptyCollection),
-    );
-    await _controller.addCircleLayer(
-      sourceId,
-      dotLayerId,
-      const CircleLayerProperties(
-        circleRadius: 2.2,
-        circleColor: '#171428',
-        circleOpacity: 0.45,
-      ),
-      minzoom: 9,
-    );
-    await _controller.addSymbolLayer(
-      sourceId,
-      labelLayerId,
-      const SymbolLayerProperties(
-        textField: '{name_ar}',
-        textFont: ['Noto Sans Regular'],
-        textSize: 11.5,
-        textColor: '#171428',
-        textHaloColor: '#FFFFFF',
-        textHaloWidth: 1.4,
-        textAllowOverlap: false,
-        symbolSortKey: 'population',
-      ),
-      minzoom: 10,
-    );
-    _installed = true;
+    if (!_sourceAdded) {
+      await _controller.addSource(
+        sourceId,
+        const GeojsonSourceProperties(data: _emptyCollection),
+      );
+      _sourceAdded = true;
+    }
+
+    if (!_dotsAdded) {
+      try {
+        await _controller.addCircleLayer(
+          sourceId,
+          dotLayerId,
+          const CircleLayerProperties(
+            circleRadius: 3.2,
+            circleColor: '#171428',
+            circleOpacity: 0.6,
+            circleStrokeColor: '#FFFFFF',
+            circleStrokeWidth: 1,
+          ),
+          minzoom: 9,
+        );
+        _dotsAdded = true;
+      } catch (error) {
+        debugPrint('Could not add the village dots layer: $error');
+      }
+    }
+
+    if (!_labelsAdded) {
+      try {
+        await _controller.addSymbolLayer(
+          sourceId,
+          labelLayerId,
+          const SymbolLayerProperties(
+            textField: '{name_ar}',
+            textFont: ['Noto Sans Regular'],
+            textSize: 11.5,
+            textColor: '#171428',
+            textHaloColor: '#FFFFFF',
+            textHaloWidth: 1.6,
+            textMaxWidth: 8,
+            textIgnorePlacement: true,
+            textAllowOverlap: true,
+          ),
+          minzoom: 9,
+        );
+        _labelsAdded = true;
+      } catch (error) {
+        debugPrint('Could not add the village labels layer: $error');
+      }
+    }
   }
 
   Future<void> refresh({
     required LatLngBounds bounds,
     required double zoom,
   }) async {
-    if (!_installed) return;
+    if (!_sourceAdded) return;
     final limit = _limitForZoom(zoom);
     final places = limit == 0
         ? const <Place>[]
@@ -76,10 +104,11 @@ class PlacesOverlay {
   }
 
   static int _limitForZoom(double zoom) {
-    if (zoom < 9) return 0;
-    if (zoom < 11) return 120;
-    if (zoom < 13) return 260;
-    return 420;
+    if (zoom < 8) return 0;
+    if (zoom < 10) return 200;
+    if (zoom < 12) return 400;
+    if (zoom < 14) return 700;
+    return 1200;
   }
 
   static Map<String, dynamic> _collection(List<Place> places) {
