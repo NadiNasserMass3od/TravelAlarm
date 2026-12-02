@@ -62,8 +62,18 @@ class _MapScreenState extends State<MapScreen> {
   bool _isSearching = false;
   bool _isFollowingLocation = true;
   bool _mapProviderDisclosureAccepted = false;
-  bool _isStyleReady = false;
+  bool _placesReady = false;
+  bool _radiusSourceReady = false;
+  bool _radiusLayersReady = false;
+  bool _layersBusy = false;
   bool _isProgrammaticMove = false;
+  Timer? _layerRetryTimer;
+  ll.LatLng? _lastFollowTarget;
+  Offset? _destinationScreen;
+  Offset? _currentScreen;
+  bool _projecting = false;
+  bool _locationPromptShown = false;
+  DateTime _followGraceUntil = DateTime.fromMillisecondsSinceEpoch(0);
 
   @override
   void initState() {
@@ -81,6 +91,7 @@ class _MapScreenState extends State<MapScreen> {
   @override
   void dispose() {
     _mapSaveTimer?.cancel();
+    _layerRetryTimer?.cancel();
     _mapLocationSubscription?.cancel();
     _searchController.dispose();
     super.dispose();
@@ -148,7 +159,7 @@ class _MapScreenState extends State<MapScreen> {
         if (!mounted) return;
         final next = ll.LatLng(position.latitude, position.longitude);
         setState(() => _currentPosition = next);
-        if (_isFollowingLocation && _isStyleReady) {
+        if (_isFollowingLocation) {
           unawaited(_moveCamera(next, _currentZoom));
         }
         final lastDot = _lastDotPosition;
@@ -160,6 +171,9 @@ class _MapScreenState extends State<MapScreen> {
       },
       onError: (Object error) {
         debugPrint('Map location updates failed: $error');
+        if (error is LocationServiceDisabledException) {
+          unawaited(_promptLocationServices());
+        }
       },
     );
   }
@@ -203,6 +217,11 @@ class _MapScreenState extends State<MapScreen> {
 
   Future<void> _loadCurrentLocation() async {
     try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!enabled) {
+        await _promptLocationServices();
+        return;
+      }
       final location = await LocationService.getCurrentLocation();
       if (!mounted) return;
       setState(() {
@@ -218,45 +237,187 @@ class _MapScreenState extends State<MapScreen> {
 
   void _handleMapCreated(ml.MapLibreMapController controller) {
     _mapController = controller;
+    _followGraceUntil = DateTime.now().add(const Duration(seconds: 4));
+    _startLayerRetry();
   }
 
   Future<void> _handleStyleLoaded() async {
-    if (_isStyleReady) return;
+    await _ensureLayers();
+  }
+
+  /// Adds the places and radius layers, and is safe to call again and again.
+  ///
+  /// The style callback can fire before the controller is ready, and adding a
+  /// source before the style has loaded fails, so this is retried by a timer
+  /// started in onMapCreated and again on every camera idle.
+  Future<void> _ensureLayers() async {
     final controller = _mapController;
     if (controller == null) return;
-    _isStyleReady = true;
-    _placesOverlay = PlacesOverlay(controller);
+    if (_layersBusy) return;
+    if (_placesReady && _radiusSourceReady && _radiusLayersReady) return;
+    _layersBusy = true;
     try {
-      await _placesOverlay!.install();
-      await controller.addGeoJsonSource(_radiusSourceId, _emptyCollection);
-      await controller.addFillLayer(
-        _radiusSourceId,
-        _radiusFillLayerId,
-        const ml.FillLayerProperties(
-          fillColor: '#54E0B2',
-          fillOpacity: 0.18,
-        ),
-      );
-      await controller.addLineLayer(
-        _radiusSourceId,
-        _radiusLineLayerId,
-        const ml.LineLayerProperties(
-          lineColor: '#171428',
-          lineWidth: 1.5,
-          lineOpacity: 0.7,
-        ),
-      );
-    } catch (error) {
-      debugPrint('Could not prepare the map layers: $error');
+      if (!_placesReady) {
+        final overlay = _placesOverlay ??= PlacesOverlay(controller);
+        try {
+          await overlay.install();
+          _placesReady = overlay.installed;
+        } catch (error) {
+          debugPrint('Could not install the places layer: $error');
+        }
+      }
+
+      if (!_radiusSourceReady) {
+        try {
+          await controller.addGeoJsonSource(_radiusSourceId, _emptyCollection);
+          _radiusSourceReady = true;
+        } catch (error) {
+          debugPrint('Could not add the radius source: $error');
+        }
+      }
+
+      if (_radiusSourceReady && !_radiusLayersReady) {
+        try {
+          await controller.addFillLayer(
+            _radiusSourceId,
+            _radiusFillLayerId,
+            const ml.FillLayerProperties(
+              fillColor: '#54E0B2',
+              fillOpacity: 0.22,
+            ),
+          );
+          await controller.addLineLayer(
+            _radiusSourceId,
+            _radiusLineLayerId,
+            const ml.LineLayerProperties(
+              lineColor: '#171428',
+              lineWidth: 2,
+              lineOpacity: 0.75,
+            ),
+          );
+          _radiusLayersReady = true;
+        } catch (error) {
+          debugPrint('Could not add the radius layers: $error');
+        }
+      }
+    } finally {
+      _layersBusy = false;
     }
-    await _updateAlarmLayers();
-    await _refreshPlaces();
+
+    if (_placesReady || _radiusSourceReady) {
+      await _updateAlarmLayers();
+      await _refreshPlaces();
+    }
+  }
+
+  void _startLayerRetry() {
+    _layerRetryTimer?.cancel();
+    var attempts = 0;
+    _layerRetryTimer =
+        Timer.periodic(const Duration(milliseconds: 700), (timer) async {
+      attempts++;
+      if (!mounted) {
+        timer.cancel();
+        _layerRetryTimer = null;
+        return;
+      }
+      if (_placesReady && _radiusSourceReady && _radiusLayersReady) {
+        timer.cancel();
+        _layerRetryTimer = null;
+        return;
+      }
+      await _ensureLayers();
+      if (attempts >= 40) {
+        timer.cancel();
+        _layerRetryTimer = null;
+      }
+    });
+  }
+
+  Future<void> _updateScreenMarkers() async {
+    final controller = _mapController;
+    if (controller == null || _projecting) return;
+    _projecting = true;
+    try {
+      Offset? destinationScreen;
+      Offset? currentScreen;
+      final destination = _destination;
+      if (destination != null) {
+        final point = await controller.toScreenLocation(
+          ml.LatLng(destination.latitude, destination.longitude),
+        );
+        destinationScreen = Offset(point.x.toDouble(), point.y.toDouble());
+      }
+      final current = _currentPosition;
+      if (current != null) {
+        final point = await controller.toScreenLocation(
+          ml.LatLng(current.latitude, current.longitude),
+        );
+        currentScreen = Offset(point.x.toDouble(), point.y.toDouble());
+      }
+      if (!mounted) return;
+      setState(() {
+        _destinationScreen = destinationScreen;
+        _currentScreen = currentScreen;
+      });
+    } catch (error) {
+      debugPrint('Could not place the map markers: $error');
+    } finally {
+      _projecting = false;
+    }
+  }
+
+  Future<void> _promptLocationServices() async {
+    if (_locationPromptShown || !mounted) return;
+    _locationPromptShown = true;
+    final openSettings = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: const Icon(Icons.location_off_outlined,
+            color: BrandColors.midnight),
+        title: const Text('خدمة الموقع مقفولة'),
+        content: const Text(
+          'التطبيق محتاج خدمة الموقع عشان يعرف مكانك ويحسب المسافة للوجهة. افتح إعدادات الموقع وفعّلها، وبعدين ارجع للتطبيق.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('بعدين'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('افتح الإعدادات'),
+          ),
+        ],
+      ),
+    );
+    _locationPromptShown = false;
+    if (openSettings == true) {
+      try {
+        await Geolocator.openLocationSettings();
+      } catch (error) {
+        debugPrint('Could not open the location settings: $error');
+      }
+    }
   }
 
   void _handleCameraMove() {
-    if (_isFollowingLocation && !_isProgrammaticMove) {
+    if (!_isFollowingLocation || _isProgrammaticMove) return;
+    final camera = _mapController?.cameraPosition;
+    if (camera == null) return;
+    final reference = _lastFollowTarget ?? _currentPosition;
+    if (reference == null) return;
+    if (_lastFollowTarget == null && DateTime.now().isBefore(_followGraceUntil)) {
+      return;
+    }
+    final moved = LocationService.calculateDistance(
+      reference,
+      ll.LatLng(camera.target.latitude, camera.target.longitude),
+    );
+    if (moved > 40) {
       setState(() => _isFollowingLocation = false);
     }
+    unawaited(_updateScreenMarkers());
   }
 
   Future<void> _handleCameraIdle() async {
@@ -268,13 +429,15 @@ class _MapScreenState extends State<MapScreen> {
       );
     }
     _isProgrammaticMove = false;
+    await _ensureLayers();
     await _refreshPlaces();
+    await _updateScreenMarkers();
   }
 
   Future<void> _refreshPlaces() async {
     final overlay = _placesOverlay;
     final controller = _mapController;
-    if (overlay == null || controller == null) return;
+    if (overlay == null || controller == null || !_placesReady) return;
     try {
       final bounds = await controller.getVisibleRegion();
       await overlay.refresh(bounds: bounds, zoom: _currentZoom);
@@ -285,22 +448,30 @@ class _MapScreenState extends State<MapScreen> {
 
   Future<void> _updateAlarmLayers() async {
     final controller = _mapController;
-    if (controller == null || !_isStyleReady) return;
+    if (controller == null) return;
     final destination = _destination;
     final radius = _alarmDistanceMeters;
+
+    if (_radiusSourceReady) {
+      try {
+        await controller.setGeoJsonSource(
+          _radiusSourceId,
+          destination != null && radius != null
+              ? _circlePolygon(destination, radius)
+              : _emptyCollection,
+        );
+      } catch (error) {
+        debugPrint('Could not draw the alarm radius: $error');
+      }
+    }
+
     try {
-      await controller.setGeoJsonSource(
-        _radiusSourceId,
-        destination != null && radius != null
-            ? _circlePolygon(destination, radius)
-            : _emptyCollection,
-      );
       await controller.clearCircles();
       if (destination != null) {
         await controller.addCircle(
           ml.CircleOptions(
             geometry: ml.LatLng(destination.latitude, destination.longitude),
-            circleRadius: 7,
+            circleRadius: 8,
             circleColor: '#171428',
             circleStrokeColor: '#FFFFFF',
             circleStrokeWidth: 2,
@@ -312,7 +483,7 @@ class _MapScreenState extends State<MapScreen> {
         await controller.addCircle(
           ml.CircleOptions(
             geometry: ml.LatLng(current.latitude, current.longitude),
-            circleRadius: 6,
+            circleRadius: 7,
             circleColor: '#54E0B2',
             circleStrokeColor: '#171428',
             circleStrokeWidth: 2,
@@ -322,12 +493,15 @@ class _MapScreenState extends State<MapScreen> {
     } catch (error) {
       debugPrint('Could not update the alarm overlay: $error');
     }
+    await _updateScreenMarkers();
   }
 
   Future<void> _moveCamera(ll.LatLng target, double zoom) async {
     final controller = _mapController;
     if (controller == null) return;
     _isProgrammaticMove = true;
+    _lastFollowTarget = target;
+    _followGraceUntil = DateTime.now().add(const Duration(seconds: 3));
     try {
       await controller.animateCamera(
         ml.CameraUpdate.newLatLngZoom(
@@ -521,6 +695,30 @@ class _MapScreenState extends State<MapScreen> {
                 child: CustomSearchBar(
                   controller: _searchController,
                   onSearch: _handleSearch,
+                ),
+              ),
+            ),
+          if (_destinationScreen != null)
+            Positioned(
+              left: _destinationScreen!.dx - 20,
+              top: _destinationScreen!.dy - 40,
+              child: const IgnorePointer(
+                child: Icon(
+                  Icons.location_on,
+                  color: BrandColors.midnight,
+                  size: 40,
+                ),
+              ),
+            ),
+          if (_currentScreen != null)
+            Positioned(
+              left: _currentScreen!.dx - 15,
+              top: _currentScreen!.dy - 15,
+              child: const IgnorePointer(
+                child: Icon(
+                  Icons.my_location,
+                  color: BrandColors.mint,
+                  size: 30,
                 ),
               ),
             ),
