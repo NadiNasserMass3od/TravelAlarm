@@ -108,7 +108,7 @@ jobs:
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 14
-          - name: Attach APK to a release
+      - name: Attach APK to a release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-latest
