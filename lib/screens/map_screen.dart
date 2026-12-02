@@ -1,14 +1,18 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:latlong2/latlong.dart';
+import 'package:latlong2/latlong.dart' as ll;
+import 'package:maplibre_gl/maplibre_gl.dart' as ml;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../services/places_overlay.dart';
 import '../models/travel_alarm.dart';
 import '../services/location_service.dart';
+import '../services/place_search_service.dart';
+import '../services/places_repository.dart';
 import '../theme/app_theme.dart';
 import '../widgets/search_bar_widget.dart';
 
@@ -24,32 +28,42 @@ class MapScreen extends StatefulWidget {
 }
 
 class _MapScreenState extends State<MapScreen> {
-  static const _lastMapLatitudeKey = 'last_map_latitude';
-  static const _lastMapLongitudeKey = 'last_map_longitude';
-  static const _lastMapZoomKey = 'last_map_zoom';
-  static const _mapProviderDisclosureKey = 'map_provider_disclosure_accepted';
+  static const String _lastMapLatitudeKey = 'last_map_latitude';
+  static const String _lastMapLongitudeKey = 'last_map_longitude';
+  static const String _lastMapZoomKey = 'last_map_zoom';
+  static const String _mapProviderDisclosureKey =
+      'map_provider_disclosure_accepted';
+  static const String _styleUrl =
+      'https://tiles.openfreemap.org/styles/liberty';
+  static const String _radiusSourceId = 'alarm_radius';
+  static const String _radiusFillLayerId = 'alarm_radius_fill';
+  static const String _radiusLineLayerId = 'alarm_radius_line';
+  static const MethodChannel _locationChannel =
+      MethodChannel('com.nadi.travel_alarm/location');
+  static const Map<String, dynamic> _emptyCollection = <String, dynamic>{
+    'type': 'FeatureCollection',
+    'features': <dynamic>[],
+  };
 
-  final MapController _mapController = MapController();
   final TextEditingController _searchController = TextEditingController();
   final SharedPreferencesAsync _preferences = SharedPreferencesAsync();
-  late final NetworkTileProvider _tileProvider = NetworkTileProvider(
-    cachingProvider: BuiltInMapCachingProvider.getOrCreateInstance(
-      maxCacheSize: 512 * 1024 * 1024,
-    ),
-  );
 
+  ml.MapLibreMapController? _mapController;
+  PlacesOverlay? _placesOverlay;
   Timer? _mapSaveTimer;
   StreamSubscription<Position>? _mapLocationSubscription;
-  LatLng? _currentPosition;
-  LatLng? _savedMapCenter;
-  LatLng? _destination;
+  ll.LatLng? _currentPosition;
+  ll.LatLng? _savedMapCenter;
+  ll.LatLng? _destination;
+  ll.LatLng? _lastDotPosition;
   double _savedMapZoom = 13;
   double? _alarmDistanceMeters = 2000;
   bool _hasRestoredMapView = false;
-  bool _isMapReady = false;
   bool _isSearching = false;
   bool _isFollowingLocation = true;
   bool _mapProviderDisclosureAccepted = false;
+  bool _isStyleReady = false;
+  bool _isProgrammaticMove = false;
 
   @override
   void initState() {
@@ -63,6 +77,17 @@ class _MapScreenState extends State<MapScreen> {
       _prepareMapServices();
     });
   }
+
+  @override
+  void dispose() {
+    _mapSaveTimer?.cancel();
+    _mapLocationSubscription?.cancel();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  double get _currentZoom =>
+      _mapController?.cameraPosition?.zoom ?? _savedMapZoom;
 
   Future<void> _prepareMapServices() async {
     var accepted = false;
@@ -81,7 +106,7 @@ class _MapScreenState extends State<MapScreen> {
               icon: const Icon(Icons.map_outlined, color: BrandColors.midnight),
               title: const Text('استخدام الخريطة والبحث'),
               content: const Text(
-                'لعرض الخريطة، يتصل «صحّيني» بخدمة OpenStreetMap ويرسل طلبات لمربعات المنطقة الظاهرة. عند تمركز الخريطة على موقعك، قد تكشف هذه الطلبات المنطقة المحيطة بك، كما يتلقى مزود الخريطة عنوان IP. لا يرسل التطبيق إحداثيات GPS الدقيقة أو وجهاتك المحفوظة إلى مزود الخريطة. وإذا لم يجد البحث نتيجة محلية، قد يرسل نص البحث إلى Nominatim أو Photon. هل تريد المتابعة؟',
+                'لعرض الخريطة، يتصل «صحّيني» بخدمة OpenFreeMap ويرسل طلبات لمربعات المنطقة الظاهرة. عند تمركز الخريطة على موقعك، قد تكشف هذه الطلبات المنطقة المحيطة بك، كما يتلقى مزود الخريطة عنوان IP. لا يرسل التطبيق إحداثيات GPS الدقيقة أو وجهاتك المحفوظة إلى مزود الخريطة. وإذا لم يجد البحث نتيجة محلية، قد يرسل نص البحث إلى Nominatim أو Photon. هل تريد المتابعة؟',
               ),
               actions: [
                 TextButton(
@@ -121,25 +146,22 @@ class _MapScreenState extends State<MapScreen> {
     ).listen(
       (position) {
         if (!mounted) return;
-        setState(() {
-          _currentPosition = LatLng(position.latitude, position.longitude);
-        });
-        if (_isFollowingLocation && _isMapReady) {
-          _mapController.move(_currentPosition!, _mapController.camera.zoom);
+        final next = ll.LatLng(position.latitude, position.longitude);
+        setState(() => _currentPosition = next);
+        if (_isFollowingLocation && _isStyleReady) {
+          unawaited(_moveCamera(next, _currentZoom));
+        }
+        final lastDot = _lastDotPosition;
+        if (lastDot == null ||
+            LocationService.calculateDistance(lastDot, next) > 30) {
+          _lastDotPosition = next;
+          unawaited(_updateAlarmLayers());
         }
       },
       onError: (Object error) {
         debugPrint('Map location updates failed: $error');
       },
     );
-  }
-
-  @override
-  void dispose() {
-    _mapSaveTimer?.cancel();
-    _mapLocationSubscription?.cancel();
-    _searchController.dispose();
-    super.dispose();
   }
 
   Future<void> _restoreMapView() async {
@@ -154,7 +176,7 @@ class _MapScreenState extends State<MapScreen> {
           latitude <= 90 &&
           longitude >= -180 &&
           longitude <= 180) {
-        _savedMapCenter = LatLng(latitude, longitude);
+        _savedMapCenter = ll.LatLng(latitude, longitude);
         _savedMapZoom = zoom.clamp(2, 18).toDouble();
       }
     } catch (error) {
@@ -164,17 +186,15 @@ class _MapScreenState extends State<MapScreen> {
     }
   }
 
-  void _saveMapView(MapCamera camera) {
+  void _saveMapView(ll.LatLng center, double zoom) {
     _mapSaveTimer?.cancel();
     _mapSaveTimer = Timer(const Duration(milliseconds: 500), () async {
       try {
-        await _preferences.setDouble(
-            _lastMapLatitudeKey, camera.center.latitude);
-        await _preferences.setDouble(
-            _lastMapLongitudeKey, camera.center.longitude);
-        await _preferences.setDouble(_lastMapZoomKey, camera.zoom);
-        _savedMapCenter = camera.center;
-        _savedMapZoom = camera.zoom;
+        await _preferences.setDouble(_lastMapLatitudeKey, center.latitude);
+        await _preferences.setDouble(_lastMapLongitudeKey, center.longitude);
+        await _preferences.setDouble(_lastMapZoomKey, zoom);
+        _savedMapCenter = center;
+        _savedMapZoom = zoom;
       } catch (error) {
         debugPrint('Could not save map view: $error');
       }
@@ -188,46 +208,195 @@ class _MapScreenState extends State<MapScreen> {
       setState(() {
         _currentPosition = location;
       });
+      if (_isFollowingLocation) {
+        await _moveCamera(location, _currentZoom);
+      }
     } catch (error) {
       debugPrint('Could not fetch location: $error');
     }
   }
 
+  void _handleMapCreated(ml.MapLibreMapController controller) {
+    _mapController = controller;
+  }
+
+  Future<void> _handleStyleLoaded() async {
+    if (_isStyleReady) return;
+    final controller = _mapController;
+    if (controller == null) return;
+    _isStyleReady = true;
+    _placesOverlay = PlacesOverlay(controller);
+    try {
+      await _placesOverlay!.install();
+      await controller.addGeoJsonSource(_radiusSourceId, _emptyCollection);
+      await controller.addFillLayer(
+        _radiusSourceId,
+        _radiusFillLayerId,
+        const ml.FillLayerProperties(
+          fillColor: '#54E0B2',
+          fillOpacity: 0.18,
+        ),
+      );
+      await controller.addLineLayer(
+        _radiusSourceId,
+        _radiusLineLayerId,
+        const ml.LineLayerProperties(
+          lineColor: '#171428',
+          lineWidth: 1.5,
+          lineOpacity: 0.7,
+        ),
+      );
+    } catch (error) {
+      debugPrint('Could not prepare the map layers: $error');
+    }
+    await _updateAlarmLayers();
+    await _refreshPlaces();
+  }
+
+  void _handleCameraMove() {
+    if (_isFollowingLocation && !_isProgrammaticMove) {
+      setState(() => _isFollowingLocation = false);
+    }
+  }
+
+  Future<void> _handleCameraIdle() async {
+    final camera = _mapController?.cameraPosition;
+    if (camera != null) {
+      _saveMapView(
+        ll.LatLng(camera.target.latitude, camera.target.longitude),
+        camera.zoom,
+      );
+    }
+    _isProgrammaticMove = false;
+    await _refreshPlaces();
+  }
+
+  Future<void> _refreshPlaces() async {
+    final overlay = _placesOverlay;
+    final controller = _mapController;
+    if (overlay == null || controller == null) return;
+    try {
+      final bounds = await controller.getVisibleRegion();
+      await overlay.refresh(bounds: bounds, zoom: _currentZoom);
+    } catch (error) {
+      debugPrint('Could not refresh the places layer: $error');
+    }
+  }
+
+  Future<void> _updateAlarmLayers() async {
+    final controller = _mapController;
+    if (controller == null || !_isStyleReady) return;
+    final destination = _destination;
+    final radius = _alarmDistanceMeters;
+    try {
+      await controller.setGeoJsonSource(
+        _radiusSourceId,
+        destination != null && radius != null
+            ? _circlePolygon(destination, radius)
+            : _emptyCollection,
+      );
+      await controller.clearCircles();
+      if (destination != null) {
+        await controller.addCircle(
+          ml.CircleOptions(
+            geometry: ml.LatLng(destination.latitude, destination.longitude),
+            circleRadius: 7,
+            circleColor: '#171428',
+            circleStrokeColor: '#FFFFFF',
+            circleStrokeWidth: 2,
+          ),
+        );
+      }
+      final current = _currentPosition;
+      if (current != null) {
+        await controller.addCircle(
+          ml.CircleOptions(
+            geometry: ml.LatLng(current.latitude, current.longitude),
+            circleRadius: 6,
+            circleColor: '#54E0B2',
+            circleStrokeColor: '#171428',
+            circleStrokeWidth: 2,
+          ),
+        );
+      }
+    } catch (error) {
+      debugPrint('Could not update the alarm overlay: $error');
+    }
+  }
+
+  Future<void> _moveCamera(ll.LatLng target, double zoom) async {
+    final controller = _mapController;
+    if (controller == null) return;
+    _isProgrammaticMove = true;
+    try {
+      await controller.animateCamera(
+        ml.CameraUpdate.newLatLngZoom(
+          ml.LatLng(target.latitude, target.longitude),
+          zoom,
+        ),
+      );
+    } catch (error) {
+      _isProgrammaticMove = false;
+      debugPrint('Could not move the map camera: $error');
+    }
+  }
+
+  Future<void> _handleMapClick(ml.LatLng latLng) async {
+    setState(() {
+      _destination = ll.LatLng(latLng.latitude, latLng.longitude);
+    });
+    await _updateAlarmLayers();
+  }
+
+  Future<void> _handleMapLongClick(ml.LatLng latLng) async {
+    await _selectDestination(ll.LatLng(latLng.latitude, latLng.longitude));
+  }
+
   Future<void> _handleSearch(String query) async {
-    if (query.trim().isEmpty || _isSearching) return;
+    final trimmed = query.trim();
+    if (trimmed.isEmpty || _isSearching) return;
     setState(() => _isSearching = true);
-    final result = await LocationService.searchPlace(
-      query.trim(),
+    final results = await PlaceSearchService.search(
+      trimmed,
       near: _currentPosition,
     );
     if (!mounted) return;
-    setState(() {
-      _isSearching = false;
-      _destination = result;
-    });
-    if (result != null) {
-      _mapController.move(result, 14);
-      _openPlaceDetailsSheet(result, initialName: query.trim());
-    } else {
+    setState(() => _isSearching = false);
+    if (results.isEmpty) {
       _showMessage('لم يتم العثور على المكان.');
+      return;
     }
+    final place = results.first;
+    setState(() => _destination = place.location);
+    await _updateAlarmLayers();
+    await _moveCamera(place.location, 13);
+    if (!mounted) return;
+    _openPlaceDetailsSheet(place.location, initialName: place.displayName);
   }
 
-  void _selectDestination(LatLng point) async {
+  Future<void> _selectDestination(ll.LatLng point) async {
     setState(() => _destination = point);
-
-    final fetchedName = await LocationService.getPlaceName(point);
-    if (!mounted) return;
+    await _updateAlarmLayers();
 
     String? suggestedName;
-    if (fetchedName != null) {
-      suggestedName = fetchedName.split(',').first;
+    final nearest = await PlacesRepository.instance.nearest(
+      point,
+      maxMeters: 4000,
+    );
+    if (nearest != null) {
+      suggestedName = nearest.displayName;
     }
-
+    if (suggestedName == null || suggestedName.isEmpty) {
+      final fetchedName = await LocationService.getPlaceName(point);
+      if (fetchedName != null) {
+        suggestedName = fetchedName.split(',').first;
+      }
+    }
+    if (!mounted) return;
     _openPlaceDetailsSheet(point, initialName: suggestedName);
   }
 
-  void _openPlaceDetailsSheet(LatLng point, {String? initialName}) {
+  void _openPlaceDetailsSheet(ll.LatLng point, {String? initialName}) {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -238,7 +407,9 @@ class _MapScreenState extends State<MapScreen> {
         initialName: initialName ?? widget.initialAlarm?.name ?? '',
         initialDistanceMeters: _alarmDistanceMeters,
         onDistanceChanged: (meters) {
-          if (mounted) setState(() => _alarmDistanceMeters = meters);
+          if (!mounted) return;
+          setState(() => _alarmDistanceMeters = meters);
+          unawaited(_updateAlarmLayers());
         },
         onSave: (name, distanceMeters) {
           final alarm = TravelAlarm(
@@ -262,6 +433,59 @@ class _MapScreenState extends State<MapScreen> {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
+  Map<String, dynamic> _circlePolygon(ll.LatLng center, double radiusMeters) {
+    const segments = 48;
+    const metersPerDegree = 111320.0;
+    final longitudeScale =
+        math.cos(center.latitude * math.pi / 180).abs().clamp(0.01, 1.0).toDouble();
+    final ring = <List<double>>[];
+    for (var index = 0; index <= segments; index++) {
+      final angle = 2 * math.pi * index / segments;
+      final latitude = center.latitude +
+          (radiusMeters * math.sin(angle)) / metersPerDegree;
+      final longitude = center.longitude +
+          (radiusMeters * math.cos(angle)) / (metersPerDegree * longitudeScale);
+      ring.add(<double>[longitude, latitude]);
+    }
+    return <String, dynamic>{
+      'type': 'FeatureCollection',
+      'features': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'type': 'Feature',
+          'properties': <String, dynamic>{},
+          'geometry': <String, dynamic>{
+            'type': 'Polygon',
+            'coordinates': <List<List<double>>>[ring],
+          },
+        },
+      ],
+    };
+  }
+
+  Widget _buildAttributionChip() {
+    return Material(
+      color: Colors.white70,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () {
+          unawaited(_locationChannel.invokeMethod<void>('openMapAttribution'));
+        },
+        child: const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          child: Text(
+            '© OpenStreetMap · OpenFreeMap',
+            style: TextStyle(
+              fontSize: 10,
+              color: BrandColors.midnight,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final mapCenter = _mapProviderDisclosureAccepted && _hasRestoredMapView
@@ -274,93 +498,21 @@ class _MapScreenState extends State<MapScreen> {
           if (mapCenter == null)
             const Center(child: CircularProgressIndicator())
           else
-            FlutterMap(
-              mapController: _mapController,
-              options: MapOptions(
-                initialCenter: mapCenter,
-                initialZoom: _savedMapCenter == null ? 13 : _savedMapZoom,
-                maxZoom: 18,
-                onMapReady: () {
-                  _isMapReady = true;
-                  _saveMapView(_mapController.camera);
-                  final position = _currentPosition;
-                  if (_isFollowingLocation && position != null) {
-                    _mapController.move(position, _mapController.camera.zoom);
-                  }
-                },
-                onTap: (_, point) {
-                  setState(() => _destination = point);
-                },
-                onPositionChanged: (camera, hasGesture) {
-                  _saveMapView(camera);
-                  if (hasGesture && _isFollowingLocation) {
-                    setState(() => _isFollowingLocation = false);
-                  }
-                },
-                onLongPress: (_, point) => _selectDestination(point),
+            ml.MapLibreMap(
+              styleString: _styleUrl,
+              initialCameraPosition: ml.CameraPosition(
+                target: ml.LatLng(mapCenter.latitude, mapCenter.longitude),
+                zoom: _savedMapCenter == null ? 13 : _savedMapZoom,
               ),
-              children: [
-                TileLayer(
-                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                  userAgentPackageName: 'com.nadi.travel_alarm',
-                  tileProvider: _tileProvider,
-                  panBuffer: 0,
-                  keepBuffer: 1,
-                  tileDisplay: const TileDisplay.instantaneous(),
-                ),
-                if (_destination != null) ...[
-                  if (_alarmDistanceMeters != null)
-                    CircleLayer(
-                      circles: [
-                        CircleMarker(
-                          point: _destination!,
-                          radius: _alarmDistanceMeters!,
-                          useRadiusInMeter: true,
-                          color: BrandColors.mint.withValues(alpha: 0.2),
-                          borderColor: BrandColors.midnight,
-                          borderStrokeWidth: 2,
-                        ),
-                      ],
-                    ),
-                  MarkerLayer(
-                    markers: [
-                      Marker(
-                        point: _destination!,
-                        width: 40,
-                        height: 40,
-                        child: const Icon(
-                          Icons.location_on,
-                          color: BrandColors.midnight,
-                          size: 40,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-                if (_currentPosition != null)
-                  MarkerLayer(
-                    markers: [
-                      Marker(
-                        point: _currentPosition!,
-                        width: 30,
-                        height: 30,
-                        child: const Icon(
-                          Icons.my_location,
-                          color: BrandColors.mint,
-                          size: 28,
-                        ),
-                      ),
-                    ],
-                  ),
-                SimpleAttributionWidget(
-                  source: const Text('OpenStreetMap contributors'),
-                  alignment: Alignment.bottomLeft,
-                  backgroundColor: Colors.white70,
-                  onTap: () =>
-                      const MethodChannel('com.nadi.travel_alarm/location')
-                          .invokeMethod<void>('openMapAttribution'),
-                ),
-              ],
+              trackCameraPosition: true,
+              attributionButtonPosition:
+                  ml.AttributionButtonPosition.bottomLeft,
+              onMapCreated: _handleMapCreated,
+              onStyleLoadedCallback: _handleStyleLoaded,
+              onCameraMove: (camera) => _handleCameraMove(),
+              onCameraIdle: _handleCameraIdle,
+              onMapClick: (point, latLng) => _handleMapClick(latLng),
+              onMapLongClick: (point, latLng) => _handleMapLongClick(latLng),
             ),
           if (mapCenter != null)
             SafeArea(
@@ -379,6 +531,12 @@ class _MapScreenState extends State<MapScreen> {
               right: 0,
               child: Center(child: CircularProgressIndicator()),
             ),
+          if (mapCenter != null)
+            Positioned(
+              left: 8,
+              bottom: 8,
+              child: _buildAttributionChip(),
+            ),
         ],
       ),
       floatingActionButton: mapCenter == null
@@ -389,7 +547,7 @@ class _MapScreenState extends State<MapScreen> {
                 final location = _currentPosition ?? _savedMapCenter;
                 if (location != null) {
                   setState(() => _isFollowingLocation = true);
-                  _mapController.move(location, 15);
+                  _moveCamera(location, 15);
                 }
               },
               child: const Icon(Icons.gps_fixed),
