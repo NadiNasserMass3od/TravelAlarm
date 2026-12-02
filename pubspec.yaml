@@ -29,5 +29,6 @@ flutter:
   assets:
     - assets/brand/travel_alarm_icon.png
     - assets/data/geonames_eg_places.json
+    - assets/data/geonames_eg_ar_fill.json
     - PRIVACY_POLICY_AR.txt
     - OPEN_DATA_ATTRIBUTION.txt

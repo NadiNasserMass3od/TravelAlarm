@@ -23,3 +23,9 @@ License: Creative Commons Attribution 4.0 International (CC BY 4.0)
 ٤. البحث على الإنترنت (احتياطي فقط عندما لا يجد البحث المحلي نتيجة):
 Nominatim — https://nominatim.org — بيانات OpenStreetMap، ODbL
 Photon — https://photon.komoot.io — بيانات OpenStreetMap، ODbL
+
+٥. أسماء عربية إضافية لبعض الأماكن التي لا يوجد لها اسم عربي في GeoNames (٣٥٢ اسماً):
+Wikidata — https://www.wikidata.org — License: CC0 1.0 (ملك عام)
+أسماء بديلة من GeoNames — CC BY 4.0
+مطابقات مواقع من OpenStreetMap — ODbL
+لم يُترجم أي اسم حرفياً ولم يُنقل صوتياً؛ الأسماء مأخوذة من المصادر كما هي.

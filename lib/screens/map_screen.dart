@@ -73,6 +73,7 @@ class _MapScreenState extends State<MapScreen> {
   Offset? _currentScreen;
   bool _projecting = false;
   bool _markersDirty = false;
+  bool _styleLoaded = false;
   bool _locationPromptShown = false;
   DateTime _followGraceUntil = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -243,6 +244,14 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   Future<void> _handleStyleLoaded() async {
+    // A style that has just loaded carries none of our sources or layers, and
+    // this callback fires again whenever the style is rebuilt (an activity
+    // recreation does that). Forget what we added and put it back.
+    _styleLoaded = true;
+    _placesReady = false;
+    _radiusSourceReady = false;
+    _radiusLayersReady = false;
+    _placesOverlay = null;
     await _ensureLayers();
   }
 
@@ -254,6 +263,9 @@ class _MapScreenState extends State<MapScreen> {
   Future<void> _ensureLayers() async {
     final controller = _mapController;
     if (controller == null) return;
+    // Touching a style that is still loading fails on the native side, so every
+    // style change waits for the loaded callback instead of poking a timer.
+    if (!_styleLoaded) return;
     if (_layersBusy) return;
     if (_placesReady && _radiusSourceReady && _radiusLayersReady) return;
     _layersBusy = true;

@@ -14,6 +14,7 @@ class PlacesRepository {
   static final PlacesRepository instance = PlacesRepository._();
 
   static const String _assetPath = 'assets/data/geonames_eg_places.json';
+  static const String _fillAssetPath = 'assets/data/geonames_eg_ar_fill.json';
   static const Distance _distance = Distance();
 
   List<_IndexedPlace> _index = const <_IndexedPlace>[];
@@ -26,7 +27,18 @@ class PlacesRepository {
 
   Future<List<_IndexedPlace>> _load() async {
     final raw = await rootBundle.loadString(_assetPath);
-    final index = await compute(_decodePlaces, raw);
+    // Arabic names for places the GeoNames dump holds only in Latin. Missing or
+    // broken, the map simply draws fewer names; it never falls back to Latin.
+    var fill = '{}';
+    try {
+      fill = await rootBundle.loadString(_fillAssetPath);
+    } catch (error) {
+      debugPrint('Could not load the Arabic name fill: $error');
+    }
+    final index = await compute(_decodePlaces, <String, String>{
+      'places': raw,
+      'fill': fill,
+    });
     _index = index;
     return index;
   }
@@ -122,12 +134,22 @@ class PlacesRepository {
 }
 
 /// Runs inside a background isolate, so the first search does not stall the UI.
-List<_IndexedPlace> _decodePlaces(String raw) {
-  final decoded = jsonDecode(raw) as Map<String, dynamic>;
+List<_IndexedPlace> _decodePlaces(Map<String, String> payload) {
+  final decoded =
+      jsonDecode(payload['places'] ?? '{}') as Map<String, dynamic>;
   final governorates = (decoded['governorates'] as List<dynamic>? ?? const [])
       .map((value) => value as String)
       .toList(growable: false);
   final records = decoded['places'] as List<dynamic>? ?? const [];
+  var fill = const <String, dynamic>{};
+  try {
+    final fillRaw = payload['fill'];
+    if (fillRaw != null && fillRaw.isNotEmpty) {
+      fill = jsonDecode(fillRaw) as Map<String, dynamic>;
+    }
+  } catch (error) {
+    debugPrint('Could not decode the Arabic name fill: $error');
+  }
   final index = <_IndexedPlace>[];
   for (final entry in records) {
     final record = entry as List<dynamic>;
@@ -136,7 +158,12 @@ List<_IndexedPlace> _decodePlaces(String raw) {
         governorateId >= 0 && governorateId < governorates.length
             ? governorates[governorateId]
             : null;
-    final place = Place.fromRecord(record, governorateAr: governorate);
+    final override = fill[record[0].toString()];
+    final place = Place.fromRecord(
+      record,
+      governorateAr: governorate,
+      arabicNameOverride: override is String ? override : null,
+    );
     index.add(
       _IndexedPlace(
         place,
