@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -30,6 +31,20 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     _controller.initialize();
     _loadLocationConsent();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _requestBatteryExemption();
+    });
+  }
+
+  /// Asks Android once to exempt the app from battery optimisation, so the
+  /// location stream keeps running while the screen is off.
+  Future<void> _requestBatteryExemption() async {
+    try {
+      await const MethodChannel('com.nadi.travel_alarm/location')
+          .invokeMethod<bool>('requestIgnoreBatteryOptimizations');
+    } catch (error) {
+      debugPrint('Could not request the battery exemption: $error');
+    }
   }
 
   @override
