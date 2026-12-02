@@ -72,6 +72,7 @@ class _MapScreenState extends State<MapScreen> {
   Offset? _destinationScreen;
   Offset? _currentScreen;
   bool _projecting = false;
+  bool _markersDirty = false;
   bool _locationPromptShown = false;
   DateTime _followGraceUntil = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -338,34 +339,38 @@ class _MapScreenState extends State<MapScreen> {
     final controller = _mapController;
     if (controller == null) return;
     // A projection already in flight would swallow this call and leave the pin
-    // where it was, so wait for it to finish instead of dropping the update.
-    for (var attempt = 0; attempt < 10 && _projecting; attempt++) {
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+    // where it was. Mark the markers dirty instead, and let the running pass
+    // project them again once it finishes, so the newest camera wins.
+    if (_projecting) {
+      _markersDirty = true;
+      return;
     }
-    if (_projecting) return;
     _projecting = true;
     try {
-      Offset? destinationScreen;
-      Offset? currentScreen;
-      final destination = _destination;
-      if (destination != null) {
-        final point = await controller.toScreenLocation(
-          ml.LatLng(destination.latitude, destination.longitude),
-        );
-        destinationScreen = Offset(point.x.toDouble(), point.y.toDouble());
-      }
-      final current = _currentPosition;
-      if (current != null) {
-        final point = await controller.toScreenLocation(
-          ml.LatLng(current.latitude, current.longitude),
-        );
-        currentScreen = Offset(point.x.toDouble(), point.y.toDouble());
-      }
-      if (!mounted) return;
-      setState(() {
-        _destinationScreen = destinationScreen;
-        _currentScreen = currentScreen;
-      });
+      do {
+        _markersDirty = false;
+        Offset? destinationScreen;
+        Offset? currentScreen;
+        final destination = _destination;
+        if (destination != null) {
+          final point = await controller.toScreenLocation(
+            ml.LatLng(destination.latitude, destination.longitude),
+          );
+          destinationScreen = Offset(point.x.toDouble(), point.y.toDouble());
+        }
+        final current = _currentPosition;
+        if (current != null) {
+          final point = await controller.toScreenLocation(
+            ml.LatLng(current.latitude, current.longitude),
+          );
+          currentScreen = Offset(point.x.toDouble(), point.y.toDouble());
+        }
+        if (!mounted) return;
+        setState(() {
+          _destinationScreen = destinationScreen;
+          _currentScreen = currentScreen;
+        });
+      } while (_markersDirty && mounted);
     } catch (error) {
       debugPrint('Could not place the map markers: $error');
     } finally {
@@ -408,7 +413,13 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   void _handleCameraMove() {
-    if (!_isFollowingLocation || _isProgrammaticMove) return;
+    if (!_isFollowingLocation || _isProgrammaticMove) {
+      // The pin and the current-location icon are widgets placed from a
+      // projected point, so they have to be reprojected on every camera move,
+      // not only when the map comes to rest, or they drift with the map.
+      unawaited(_updateScreenMarkers());
+      return;
+    }
     final camera = _mapController?.cameraPosition;
     if (camera == null) return;
     final reference = _lastFollowTarget ?? _currentPosition;
@@ -694,6 +705,11 @@ class _MapScreenState extends State<MapScreen> {
               onStyleLoadedCallback: _handleStyleLoaded,
               onCameraMove: (camera) => _handleCameraMove(),
               onCameraIdle: _handleCameraIdle,
+              // The map view hit-tests every tap. Without this, a tap that lands
+              // on one of our village names (or on any other rendered feature)
+              // is reported as a feature tap and never reaches onMapClick, so
+              // tapping a name would not set the place.
+              featureTapsTriggersMapClick: true,
               onMapClick: (point, latLng) => _handleMapClick(latLng),
               onMapLongClick: (point, latLng) => _handleMapLongClick(latLng),
             ),
