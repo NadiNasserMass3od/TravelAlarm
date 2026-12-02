@@ -33,13 +33,22 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install SDK 36, build tools and NDK
+      - name: Install NDK 28.2.13676358
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK"
+          ls "$SDK/platforms" | tail -5
+          ls "$SDK/build-tools" | tail -5
+          if [ -d "$SDK/ndk/28.2.13676358" ]; then
+            echo "NDK already installed"
+            exit 0
+          fi
+          curl -sSL -o /tmp/ndk.zip https://dl.google.com/android/repository/android-ndk-r28c-linux.zip
+          echo "a7b54a5de87fecd125a17d54f73c446199e72a64  /tmp/ndk.zip" | sha1sum -c -
+          mkdir -p "$SDK/ndk"
+          unzip -q /tmp/ndk.zip -d "$SDK/ndk"
+          mv "$SDK/ndk/android-ndk-r28c" "$SDK/ndk/28.2.13676358"
+          ls "$SDK/ndk"
 
       - name: Pub cache
         uses: actions/cache@v4
@@ -72,7 +81,7 @@ jobs:
             echo "Recovered the signing key from the apk-signing release."
           else
             keytool -genkeypair -v -keystore ~/.ci-keys/ci-release.keystore -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD" -dname "CN=TravelAlarm CI, O=TravelAlarm, C=EG"
-            gh release create apk-signing --title "CI signing key" --notes "Keystore for the GitHub Actions build. Do not delete this release: a new key means the app has to be uninstalled before the next build can be installed." || true
+            gh release create apk-signing --title "CI signing key" --notes "Keystore for the GitHub Actions build. Do not delete this release." || true
             gh release upload apk-signing ~/.ci-keys/ci-release.keystore --clobber
             echo "Created a new signing key and stored it in the apk-signing release."
           fi
@@ -99,8 +108,7 @@ jobs:
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 14
-
-      - name: Attach APK to a release
+          - name: Attach APK to a release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-latest
