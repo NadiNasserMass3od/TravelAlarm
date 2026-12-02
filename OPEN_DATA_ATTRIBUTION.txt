@@ -1,5 +1,25 @@
-بيانات أسماء التقسيمات الإدارية المصرية (شياخات) وإحداثياتها التقريبية:
+مصادر البيانات في تطبيق صحّيني
+
+١. خرائط الأساس (الخريطة الفيكتور والخطوط):
+OpenStreetMap contributors — https://www.openstreetmap.org/copyright
+License: Open Data Commons Open Database License (ODbL)
+البلاطات (tiles) تُقدَّم من OpenFreeMap — https://openfreemap.org
+License: خدمة مجانية مفتوحة بلا مفتاح ولا حساب، تعتمد على بيانات OpenStreetMap.
+يظهر ذكر المصدرين على شاشة الخريطة نفسها.
+
+٢. أسماء القرى والمدن المصرية وإحداثياتها:
+GeoNames — https://www.geonames.org
+Dump: https://download.geonames.org/export/dump/EG.zip
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+تم تنزيل البيانات في ٢ ديسمبر ٢٠٢٦، وعدد الأماكن المدمجة في التطبيق ١٦٢١٠ مكاناً.
+
+٣. بيانات أسماء التقسيمات الإدارية المصرية (شياخات) وإحداثياتها التقريبية:
 Open Admin Data — https://openadmindata.org/eg/shiyakhas/
 API: https://api.openadmindata.org/api/v1/eg/shiyakha.json
 License: Creative Commons Attribution 4.0 International (CC BY 4.0)
-تم تنزيل البيانات في 30 نوفمبر 2026. الإحداثيات تمثل مركز المنطقة تقريبياً، وليست عنواناً دقيقاً.
+تم تنزيل البيانات في ٣٠ نوفمبر ٢٠٢٦. الإحداثيات تمثل مركز المنطقة تقريبياً، وليست عنواناً دقيقاً.
+ساهمت هذه البيانات في أسماء المحافظات والمراكز وفي القرى التي لا توجد في GeoNames.
+
+٤. البحث على الإنترنت (احتياطي فقط عندما لا يجد البحث المحلي نتيجة):
+Nominatim — https://nominatim.org — بيانات OpenStreetMap، ODbL
+Photon — https://photon.komoot.io — بيانات OpenStreetMap، ODbL
