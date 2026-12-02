@@ -75,6 +75,7 @@ class PlacesRepository {
     required double north,
     required double east,
     required int limit,
+    int? maxPopulation,
   }) async {
     if (limit <= 0) return const <Place>[];
     final index = await _ensureIndex();
@@ -83,6 +84,7 @@ class PlacesRepository {
       final place = entry.place;
       if (place.latitude < south || place.latitude > north) continue;
       if (place.longitude < west || place.longitude > east) continue;
+      if (maxPopulation != null && place.population >= maxPopulation) continue;
       hits.add(place);
     }
     if (hits.isEmpty) return const <Place>[];
