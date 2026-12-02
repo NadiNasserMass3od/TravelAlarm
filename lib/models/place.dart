@@ -20,9 +20,17 @@ class Place {
   final String? governorateAr;
   final int population;
 
+  static final RegExp _arabicPattern = RegExp(r'[\u0600-\u06FF]');
+
   LatLng get location => LatLng(latitude, longitude);
 
   String get displayName => nameAr.isNotEmpty ? nameAr : nameEn;
+
+  /// True when the bundled record carries an Arabic name for this place.
+  ///
+  /// About 17% of the records have none: GeoNames holds only a Latin name for
+  /// them. The map never draws those places, because it draws Arabic only.
+  bool get hasArabicName => _arabicPattern.hasMatch(nameAr);
 
   /// Builds a place from one record of `assets/data/geonames_eg_places.json`.
   ///

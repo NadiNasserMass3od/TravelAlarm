@@ -336,7 +336,13 @@ class _MapScreenState extends State<MapScreen> {
 
   Future<void> _updateScreenMarkers() async {
     final controller = _mapController;
-    if (controller == null || _projecting) return;
+    if (controller == null) return;
+    // A projection already in flight would swallow this call and leave the pin
+    // where it was, so wait for it to finish instead of dropping the update.
+    for (var attempt = 0; attempt < 10 && _projecting; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+    }
+    if (_projecting) return;
     _projecting = true;
     try {
       Offset? destinationScreen;
@@ -520,6 +526,9 @@ class _MapScreenState extends State<MapScreen> {
       _destination = ll.LatLng(latLng.latitude, latLng.longitude);
     });
     await _updateAlarmLayers();
+    // Place the pin at the tapped point straight away, without waiting for a
+    // camera event, so a tap always shows where it landed.
+    await _updateScreenMarkers();
   }
 
   Future<void> _handleMapLongClick(ml.LatLng latLng) async {

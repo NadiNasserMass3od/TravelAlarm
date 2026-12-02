@@ -68,7 +68,12 @@ class PlacesRepository {
         .toList(growable: false);
   }
 
-  /// Places inside a viewport, heaviest first, capped at [limit].
+  /// Places inside a viewport in a fixed order, capped at [limit].
+  ///
+  /// The order is by place id and never changes, so a larger [limit] always
+  /// returns every place a smaller one returned, plus more. With
+  /// [arabicNamesOnly] the places that carry no Arabic name are left out
+  /// before the cap is applied.
   Future<List<Place>> within({
     required double south,
     required double west,
@@ -76,6 +81,7 @@ class PlacesRepository {
     required double east,
     required int limit,
     int? maxPopulation,
+    bool arabicNamesOnly = false,
   }) async {
     if (limit <= 0) return const <Place>[];
     final index = await _ensureIndex();
@@ -85,14 +91,11 @@ class PlacesRepository {
       if (place.latitude < south || place.latitude > north) continue;
       if (place.longitude < west || place.longitude > east) continue;
       if (maxPopulation != null && place.population >= maxPopulation) continue;
+      if (arabicNamesOnly && !place.hasArabicName) continue;
       hits.add(place);
     }
     if (hits.isEmpty) return const <Place>[];
-    hits.sort((first, second) {
-      final byPopulation = second.population.compareTo(first.population);
-      if (byPopulation != 0) return byPopulation;
-      return first.nameAr.compareTo(second.nameAr);
-    });
+    hits.sort((first, second) => first.id.compareTo(second.id));
     if (hits.length > limit) return hits.sublist(0, limit);
     return hits;
   }

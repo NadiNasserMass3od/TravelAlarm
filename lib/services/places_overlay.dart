@@ -4,29 +4,31 @@ import 'package:maplibre_gl/maplibre_gl.dart';
 import '../models/place.dart';
 import 'places_repository.dart';
 
-/// Draws the bundled places over the OpenFreeMap base map.
+/// Draws the bundled Egyptian place names over the OpenFreeMap base map.
 ///
-/// Two sources: one for the dots that show every village from wide zoom, and
-/// one for the names, which are thinned by importance and checked against each
-/// other so they never pile up. The style's own village and town labels are
-/// switched off, so each place is named once.
+/// One source and one layer, Arabic only: a place whose record carries no
+/// Arabic name is never drawn, so nothing Latin ever appears on the map. There
+/// are no markers or dots; the names are the overlay.
+///
+/// The style's own village labels are switched off, because they overlap each
+/// other and repeat what this layer draws. Its town and city labels stay on,
+/// and MapLibre places symbols for the whole style at once, so a place the
+/// base map already names cannot be named a second time here.
+///
+/// The label set is a prefix of the same fixed order at every zoom, so a place
+/// that is named at one zoom stays named as the map zooms in.
 class PlacesOverlay {
   PlacesOverlay(this._controller);
 
   final MapLibreMapController _controller;
 
-  static const String dotSourceId = 'geonames_places';
-  static const String dotLayerId = 'geonames_places_dots';
   static const String labelSourceId = 'geonames_labels';
   static const String labelLayerId = 'geonames_labels_text';
 
-  /// Liberty draws its own names for these classes. Our data covers them.
-  static const List<String> _styleLabelLayers = <String>[
-    'label_village',
-    'label_town',
-  ];
+  /// Liberty's own village labels: too dense, and they collide with each other.
+  static const List<String> _styleLabelLayers = <String>['label_village'];
 
-  /// Above this, the style's own city labels are kept and ours stay quiet.
+  /// Above this the style labels the city itself, so we stay quiet.
   static const int _cityPopulation = 150000;
 
   static const Map<String, dynamic> _emptyCollection = <String, dynamic>{
@@ -34,26 +36,16 @@ class PlacesOverlay {
     'features': <dynamic>[],
   };
 
-  bool _dotSourceAdded = false;
   bool _labelSourceAdded = false;
-  bool _dotsAdded = false;
   bool _labelsAdded = false;
   bool _styleLabelsHidden = false;
 
-  /// True once the dots source exists, so refreshes are worth doing.
-  bool get installed => _dotSourceAdded;
+  /// True once the labels source exists, so refreshes are worth doing.
+  bool get installed => _labelSourceAdded;
 
-  /// Adds the sources and layers. Safe to call again: anything already on the
-  /// map is skipped, and anything that failed is retried.
+  /// Adds the source and the label layer. Safe to call again: anything already
+  /// on the map is skipped, and anything that failed is retried.
   Future<void> install() async {
-    if (!_dotSourceAdded) {
-      await _controller.addSource(
-        dotSourceId,
-        const GeojsonSourceProperties(data: _emptyCollection),
-      );
-      _dotSourceAdded = true;
-    }
-
     if (!_labelSourceAdded) {
       try {
         await _controller.addSource(
@@ -66,26 +58,6 @@ class PlacesOverlay {
       }
     }
 
-    if (!_dotsAdded) {
-      try {
-        await _controller.addCircleLayer(
-          dotSourceId,
-          dotLayerId,
-          const CircleLayerProperties(
-            circleRadius: 2.8,
-            circleColor: '#171428',
-            circleOpacity: 0.55,
-            circleStrokeColor: '#FFFFFF',
-            circleStrokeWidth: 0.8,
-          ),
-          minzoom: 6,
-        );
-        _dotsAdded = true;
-      } catch (error) {
-        debugPrint('Could not add the village dots layer: $error');
-      }
-    }
-
     if (_labelSourceAdded && !_labelsAdded) {
       try {
         await _controller.addSymbolLayer(
@@ -94,7 +66,7 @@ class PlacesOverlay {
           const SymbolLayerProperties(
             textField: '{name_ar}',
             textFont: ['Noto Sans Regular'],
-            textSize: 11.5,
+            textSize: 12,
             textColor: '#171428',
             textHaloColor: '#FFFFFF',
             textHaloWidth: 1.6,
@@ -104,7 +76,7 @@ class PlacesOverlay {
             textIgnorePlacement: false,
             symbolSortKey: <dynamic>['get', 'rank'],
           ),
-          minzoom: 8,
+          minzoom: 7,
         );
         _labelsAdded = true;
       } catch (error) {
@@ -119,7 +91,7 @@ class PlacesOverlay {
         }
         _styleLabelsHidden = true;
       } catch (error) {
-        debugPrint('Could not hide the base map place labels: $error');
+        debugPrint('Could not hide the base map village labels: $error');
       }
     }
   }
@@ -128,49 +100,33 @@ class PlacesOverlay {
     required LatLngBounds bounds,
     required double zoom,
   }) async {
-    if (!_dotSourceAdded) return;
-    final repository = PlacesRepository.instance;
-
-    final dots = await repository.within(
-      south: bounds.southwest.latitude,
-      west: bounds.southwest.longitude,
-      north: bounds.northeast.latitude,
-      east: bounds.northeast.longitude,
-      limit: _dotLimitForZoom(zoom),
-    );
-    await _controller.setGeoJsonSource(dotSourceId, _collection(dots));
-
     if (!_labelSourceAdded) return;
-    final labelLimit = _labelLimitForZoom(zoom);
-    final labels = labelLimit == 0
+    final limit = _labelLimitForZoom(zoom);
+    final labels = limit == 0
         ? const <Place>[]
-        : await repository.within(
+        : await PlacesRepository.instance.within(
             south: bounds.southwest.latitude,
             west: bounds.southwest.longitude,
             north: bounds.northeast.latitude,
             east: bounds.northeast.longitude,
-            limit: labelLimit,
+            limit: limit,
             maxPopulation: _cityPopulation,
+            arabicNamesOnly: true,
           );
     await _controller.setGeoJsonSource(labelSourceId, _collection(labels));
   }
 
-  static int _dotLimitForZoom(double zoom) {
-    if (zoom < 6) return 0;
-    if (zoom < 9) return 700;
-    if (zoom < 11) return 1200;
-    if (zoom < 13) return 2000;
-    return 3000;
-  }
-
+  /// How many names to offer at this zoom. The limit only grows, and the
+  /// order below it never changes, so each zoom's set contains the last one.
   static int _labelLimitForZoom(double zoom) {
-    if (zoom < 8) return 0;
-    if (zoom < 9) return 90;
-    if (zoom < 10) return 160;
-    if (zoom < 11) return 280;
-    if (zoom < 12) return 450;
-    if (zoom < 13) return 700;
-    return 1000;
+    if (zoom < 7) return 0;
+    if (zoom < 8) return 120;
+    if (zoom < 9) return 220;
+    if (zoom < 10) return 350;
+    if (zoom < 11) return 550;
+    if (zoom < 12) return 800;
+    if (zoom < 13) return 1100;
+    return 1500;
   }
 
   static Map<String, dynamic> _collection(List<Place> places) {
@@ -181,10 +137,8 @@ class PlacesOverlay {
           <String, dynamic>{
             'type': 'Feature',
             'properties': <String, dynamic>{
-              'name_ar': place.displayName,
-              'name_en': place.nameEn,
-              'population': place.population,
-              'rank': -place.population,
+              'name_ar': place.nameAr,
+              'rank': place.id,
             },
             'geometry': <String, dynamic>{
               'type': 'Point',
