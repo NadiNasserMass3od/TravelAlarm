@@ -12,8 +12,8 @@ if (keystorePropertiesFile.exists()) {
 
 android {
     namespace "com.nadi.travel_alarm"
-    compileSdk flutter.compileSdkVersion
-    ndkVersion flutter.ndkVersion
+    compileSdk 36
+    ndkVersion "28.2.13676358"
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_11
@@ -26,7 +26,7 @@ android {
 
     defaultConfig {
         applicationId "com.nadi.travel_alarm"
-        minSdk flutter.minSdkVersion
+        minSdk 24
         targetSdk flutter.targetSdkVersion
         versionCode flutter.versionCode.toInteger()
         versionName flutter.versionName
