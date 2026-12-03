@@ -15,12 +15,18 @@ class TravelAlarmController extends ChangeNotifier {
   static const _alarmsKey = 'travel_alarms';
   static const _locationConsentKey =
       'background_location_disclosure_accepted_v1';
+  static const _trackingRetryInterval = Duration(seconds: 30);
+  static const _pausedMessage =
+      'المنبّه واقف مؤقتًا: الموقع مقفول. شغّل الموقع والمنبّه هيكمّل لوحده.';
 
   final SharedPreferencesAsync _preferences = SharedPreferencesAsync();
   final List<TravelAlarm> _alarms = [];
   StreamSubscription<Position>? _positionSubscription;
   StreamSubscription<void>? _notificationStopSubscription;
+  StreamSubscription<ServiceStatus>? _serviceStatusSubscription;
   Timer? _notificationRefreshTimer;
+  Timer? _trackingRetryTimer;
+  bool _trackingPaused = false;
   LatLng? _currentPosition;
   bool _isInitialized = false;
   bool _isStartingTracking = false;
@@ -78,9 +84,8 @@ class TravelAlarmController extends ChangeNotifier {
         debugPrint('Could not get the initial device location: $error');
         notifyListeners();
       }
-      if (_currentPosition != null && _alarms.any((alarm) => alarm.isEnabled)) {
-        _listenForPositionUpdates();
-        unawaited(_updateTrackingNotification());
+      if (_alarms.any((alarm) => alarm.isEnabled)) {
+        await _startTrackingIfPossible();
       }
     }
   }
@@ -164,8 +169,7 @@ class TravelAlarmController extends ChangeNotifier {
     await _persistAlarms();
 
     if (isEnabled) {
-      _listenForPositionUpdates();
-      unawaited(_updateTrackingNotification());
+      await _startTrackingIfPossible();
     } else {
       if (!_alarms.any((item) => item.isRinging)) {
         await AlarmService.stopAlarm();
@@ -228,10 +232,17 @@ class TravelAlarmController extends ChangeNotifier {
 
   void _listenForPositionUpdates() {
     if (_positionSubscription != null) return;
+    _trackingPaused = false;
+    _watchLocationServiceState();
     final notification = _trackingNotificationContent();
     _notificationRefreshTimer ??= Timer.periodic(
       const Duration(seconds: 15),
-      (_) => unawaited(_updateTrackingNotification()),
+      (_) {
+        if (_positionSubscription == null) {
+          unawaited(_retryTracking());
+        }
+        unawaited(_updateTrackingNotification());
+      },
     );
     _positionSubscription = LocationService.getPositionStream(
       notificationTitle: notification.title,
@@ -240,23 +251,118 @@ class TravelAlarmController extends ChangeNotifier {
       _onPosition,
       onError: (Object error) {
         debugPrint('Travel alarm location stream failed: $error');
-        _errorMessage = 'تعذّرت متابعة الموقع في الخلفية.';
-        _positionSubscription?.cancel();
-        _positionSubscription = null;
-        _notificationRefreshTimer?.cancel();
-        _notificationRefreshTimer = null;
-        for (var index = 0; index < _alarms.length; index++) {
-          _alarms[index] = _alarms[index].copyWith(
-            isEnabled: false,
-            isRinging: false,
-          );
-        }
-        AlarmService.stopAlarm();
-        unawaited(NotificationService.clearTrackingNotification());
-        _persistAlarms();
-        notifyListeners();
+        _pauseTracking();
       },
+      cancelOnError: true,
     );
+  }
+
+  /// True while the phone is ready to be tracked: permission granted and the
+  /// location service switched on.
+  Future<bool> _canTrack() async {
+    try {
+      final permission = await Geolocator.checkPermission();
+      if (permission != LocationPermission.always &&
+          permission != LocationPermission.whileInUse) {
+        return false;
+      }
+      return await Geolocator.isLocationServiceEnabled();
+    } catch (error) {
+      debugPrint('Could not read the location state: $error');
+      return false;
+    }
+  }
+
+  /// Starts tracking when the phone allows it. When it does not, the alarms
+  /// stay switched on and tracking resumes by itself once the phone is back.
+  Future<void> _startTrackingIfPossible() async {
+    if (!_alarms.any((alarm) => alarm.isEnabled)) {
+      await _stopPositionUpdates();
+      return;
+    }
+    if (!await _canTrack()) {
+      _pauseTracking();
+      return;
+    }
+    _trackingPaused = false;
+    if (_errorMessage == _pausedMessage) {
+      _errorMessage = null;
+    }
+    _trackingRetryTimer?.cancel();
+    _trackingRetryTimer = null;
+    if (_currentPosition == null) {
+      try {
+        await _refreshCurrentPosition();
+      } catch (error) {
+        debugPrint('Could not read the current location: $error');
+      }
+    }
+    _listenForPositionUpdates();
+    unawaited(_updateTrackingNotification());
+    notifyListeners();
+  }
+
+  /// Stops the position stream but keeps the alarms switched on, so the alarm
+  /// is not lost when the phone loses its location for a while.
+  void _pauseTracking() {
+    final subscription = _positionSubscription;
+    _positionSubscription = null;
+    if (subscription != null) {
+      unawaited(subscription.cancel());
+    }
+    _notificationRefreshTimer?.cancel();
+    _notificationRefreshTimer = null;
+    if (!_alarms.any((alarm) => alarm.isEnabled)) {
+      return;
+    }
+    _trackingPaused = true;
+    _errorMessage = _pausedMessage;
+    _watchLocationServiceState();
+    _trackingRetryTimer ??= Timer.periodic(
+      _trackingRetryInterval,
+      (_) => unawaited(_retryTracking()),
+    );
+    unawaited(_updateTrackingNotification());
+    notifyListeners();
+  }
+
+  Future<void> _retryTracking() async {
+    if (!_alarms.any((alarm) => alarm.isEnabled)) {
+      await _stopPositionUpdates();
+      return;
+    }
+    if (_positionSubscription != null) return;
+    if (!await _canTrack()) return;
+    await _startTrackingIfPossible();
+  }
+
+  void _watchLocationServiceState() {
+    if (_serviceStatusSubscription != null) return;
+    try {
+      _serviceStatusSubscription =
+          Geolocator.getServiceStatusStream().listen(
+        (status) {
+          if (status == ServiceStatus.enabled) {
+            unawaited(_retryTracking());
+          } else if (_positionSubscription != null) {
+            _pauseTracking();
+          }
+        },
+        onError: (Object error) {
+          debugPrint('Location service state stream failed: $error');
+        },
+      );
+    } catch (error) {
+      debugPrint('Could not watch the location service state: $error');
+    }
+  }
+
+  /// Called when the app comes back to the foreground: the phone may have got
+  /// its location back while the app was away.
+  Future<void> resumeTrackingIfNeeded() async {
+    if (!_alarms.any((alarm) => alarm.isEnabled)) return;
+    if (_positionSubscription != null) return;
+    await _retryTracking();
   }
 
   void _onPosition(Position position) {
@@ -289,6 +395,11 @@ class TravelAlarmController extends ChangeNotifier {
   Future<void> _stopPositionUpdates() async {
     await _positionSubscription?.cancel();
     _positionSubscription = null;
+    await _serviceStatusSubscription?.cancel();
+    _serviceStatusSubscription = null;
+    _trackingRetryTimer?.cancel();
+    _trackingRetryTimer = null;
+    _trackingPaused = false;
     _notificationRefreshTimer?.cancel();
     _notificationRefreshTimer = null;
     try {
@@ -312,6 +423,12 @@ class TravelAlarmController extends ChangeNotifier {
   }
 
   ({String title, String text}) _trackingNotificationContent() {
+    if (_trackingPaused) {
+      return (
+        title: 'صحّيني — المتابعة واقفة',
+        text: 'شغّل الموقع والمنبّه هيكمّل لوحده'
+      );
+    }
     final activeAlarms = _alarms.where((alarm) => alarm.isEnabled).toList();
     if (activeAlarms.isEmpty) {
       return (title: 'صحّيني نشط', text: 'نتابع موقعك أثناء الرحلة');
